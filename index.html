@@ -1257,9 +1257,46 @@ const SEED = [
 // ═══════════════════════════════════════════════
 //  DATA LAYER
 // ═══════════════════════════════════════════════
+// Corrección de nombres HK: el reporte XLSX / Form de QA puede traer "Jorge Guzmán";
+// el nombre correcto es "Jorge Cabrera". Se aplica al leer datos guardados y al cargar archivos.
+function corregirNombreHK(raw){
+  if(typeof raw!=='string') return raw;
+  return raw.normalize('NFC').replace(/jorge\s+(?:[a-záéíóúñü.]+\s+)?guzm[aá]n(?![a-záéíóúñü])/i,'Jorge Cabrera');
+}
+function corregirNombresData(d){
+  if(!d || !Array.isArray(d.meses)) return d;
+  // Corrige una lista; si la persona ya existía con el nombre correcto, suma en vez de duplicar
+  const fix=(list,getN,setN,merge)=>{
+    const out=[], pend=[];
+    list.forEach(x=>{ const a=getN(x), b=corregirNombreHK(a); if(a!==b){ setN(x,b); pend.push(x); } out.push(x); });
+    pend.forEach(x=>{
+      const t=out.find(y=>y!==x && normName(getN(y))===normName(getN(x)));
+      if(t){ merge(t,x); out.splice(out.indexOf(x),1); }
+    });
+    return out;
+  };
+  d.meses.forEach(m=>{
+    if(m.hk && Array.isArray(m.hk.by_member))
+      m.hk.by_member=fix(m.hk.by_member,x=>x.name,(x,n)=>{x.name=n;},(t,x)=>{
+        ['hab','hos','cor','checkout','total'].forEach(k=>{ t[k]=(t[k]||0)+(x[k]||0); });
+      });
+    if(!m.qa) return;
+    if(Array.isArray(m.qa.by_cleaner))
+      m.qa.by_cleaner=fix(m.qa.by_cleaner,x=>x[0],(x,n)=>{x[0]=n;},(t,x)=>{
+        t[1]=(t[1]||0)+(x[1]||0);
+        const det={};
+        [t[2],x[2]].forEach(l=>(Array.isArray(l)?l:[]).forEach(([k,c])=>{ det[k]=(det[k]||0)+c; }));
+        t[2]=Object.entries(det).sort((a,b)=>b[1]-a[1]);
+      }).sort((a,b)=>b[1]-a[1]);
+    if(m.qa.audits_by_cleaner)
+      m.qa.audits_by_cleaner=Object.fromEntries(fix(Object.entries(m.qa.audits_by_cleaner),x=>x[0],(x,n)=>{x[0]=n;},(t,x)=>{ t[1]+=x[1]; }));
+  });
+  return d;
+}
+
 function loadData() {
-  if (MODO_VISOR) return VISOR_DATA || { meses: [] };
-  try { const r=localStorage.getItem(STORAGE_KEY); if(r) return JSON.parse(r); } catch(e){}
+  if (MODO_VISOR) return corregirNombresData(VISOR_DATA) || { meses: [] };
+  try { const r=localStorage.getItem(STORAGE_KEY); if(r) return corregirNombresData(JSON.parse(r)); } catch(e){}
   const d={meses:SEED}; saveData(d); return d;
 }
 function saveData(d){ if(MODO_VISOR) return; localStorage.setItem(STORAGE_KEY,JSON.stringify(d)); }
@@ -1683,7 +1720,7 @@ function processQACSV(input) {
         else if (qa === 'Andrea') andreaaN++;
         else if (qa === 'Daniela' && danielaActiva(currentMes)) danielaN++;
 
-        const cleaner = (cleanerIdx >= 0 ? rowObj[headers[cleanerIdx]] : '') || 'Desconocido';
+        const cleaner = corregirNombreHK((cleanerIdx >= 0 ? rowObj[headers[cleanerIdx]] : '') || 'Desconocido');
 
         // Count audits per cleaner
         auditsByCleaner[cleaner] = (auditsByCleaner[cleaner] || 0) + 1;
@@ -2529,7 +2566,7 @@ async function parseXLSXGraficos(zip){
 
       if(hab + hos + cor > 0){
         members.push({
-          name: name.replace(/^\d+[-.\s]+/, '').trim(),
+          name: corregirNombreHK(name.replace(/^\d+[-.\s]+/, '').trim()),
           hab, hos, cor,
           checkout: hab + hos,
           total: hab + hos + cor
@@ -4452,8 +4489,8 @@ function showToast(msg,type='ok'){
 // ═══════════════════════════════════════════════
 function exportBackup(){
   if(MODO_VISOR) return;
-  const data=localStorage.getItem(STORAGE_KEY);
-  if(!data){showToast('No hay datos para exportar','err');return;}
+  if(!localStorage.getItem(STORAGE_KEY)){showToast('No hay datos para exportar','err');return;}
+  const data=JSON.stringify(loadData());
   const now=new Date();
   const stamp=`${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}`;
   const filename=`triver_backup_${stamp}.json`;
@@ -4550,7 +4587,7 @@ async function publicarSnapshot(){
   const btn=document.getElementById('publishBtn');
   btn.disabled=true; btn.textContent='Cifrando…'; errEl.textContent='';
   try{
-    const env=await cifrarSnapshot(JSON.parse(raw), p1);
+    const env=await cifrarSnapshot(corregirNombresData(JSON.parse(raw)), p1);
     const blob=new Blob([JSON.stringify(env)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a');
